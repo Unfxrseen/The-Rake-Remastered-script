@@ -1,0 +1,654 @@
+--[[ ScrapHub v4 - ESP (glow) + Locations + Scrap AutoFarm + Infinite Stamina
+     LeftCtrl toggles the UI ]]
+
+local CONFIG = {
+	ToggleKey = Enum.KeyCode.LeftControl,
+	SprintKey = Enum.KeyCode.LeftShift,
+	ScrapColor = Color3.fromRGB(255, 190, 0),
+	MonsterColor = Color3.fromRGB(255, 60, 60),
+	PlayerColor = Color3.fromRGB(80, 220, 120),
+	LocationColor = Color3.fromRGB(80, 160, 255),
+	Accent = Color3.fromRGB(255, 190, 0),
+	Background = Color3.fromRGB(22, 22, 27),
+	Panel = Color3.fromRGB(30, 30, 36),
+	Stroke = Color3.fromRGB(60, 60, 70),
+	Text = Color3.fromRGB(235, 235, 240),
+	Muted = Color3.fromRGB(150, 150, 160),
+}
+
+local genv = (getgenv and getgenv()) or _G
+if genv.__ScrapHub then pcall(genv.__ScrapHub.Cleanup) end
+
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+local localPlayer = Players.LocalPlayer
+
+local running = true
+
+local State = {
+	ScrapESP = true,
+	MonsterESP = true,
+	PlayerESP = true,
+	LocationESP = true,
+	LocationFullModel = false, -- false = box + distance, true = glow whole model
+	ShowHealth = true,
+	ShowDistance = true,
+	MaxDistance = 500,
+	TextSize = 14,
+	AutoFarm = false,
+	FarmDelaySec = 12, -- 10-20s: the anticheat warns on fast teleports
+	InfiniteStamina = false,
+	RunSpeed = 24, -- auto-updated to the game's own sprint speed once you sprint
+}
+
+-- ============ GUI ============
+local gui = Instance.new("ScreenGui")
+gui.Name = "ScrapHub"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local parented = pcall(function()
+	gui.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not parented then
+	gui.Parent = localPlayer:WaitForChild("PlayerGui")
+end
+
+local function make(class, props, parent)
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do inst[k] = v end
+	inst.Parent = parent
+	return inst
+end
+
+local main = make("Frame", {
+	Size = UDim2.fromOffset(400, 440),
+	Position = UDim2.new(0.5, -200, 0.5, -210),
+	BackgroundColor3 = CONFIG.Background,
+	BorderSizePixel = 0,
+	Active = true,
+}, gui)
+make("UICorner", { CornerRadius = UDim.new(0, 10) }, main)
+make("UIStroke", { Color = CONFIG.Stroke, Thickness = 1 }, main)
+
+local titleBar = make("Frame", {
+	Size = UDim2.new(1, 0, 0, 36),
+	BackgroundColor3 = CONFIG.Panel,
+	BorderSizePixel = 0,
+}, main)
+make("UICorner", { CornerRadius = UDim.new(0, 10) }, titleBar)
+
+make("TextLabel", {
+	Size = UDim2.new(1, -90, 1, 0),
+	Position = UDim2.fromOffset(12, 0),
+	BackgroundTransparency = 1,
+	Text = "⚡ ScrapHub",
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Font = Enum.Font.GothamBold,
+	TextSize = 15,
+	TextColor3 = CONFIG.Accent,
+}, titleBar)
+
+local minimizeBtn = make("TextButton", {
+	Size = UDim2.fromOffset(26, 26),
+	Position = UDim2.new(1, -34, 0.5, -13),
+	BackgroundColor3 = CONFIG.Background,
+	Text = "—",
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	TextColor3 = CONFIG.Text,
+	BorderSizePixel = 0,
+}, titleBar)
+make("UICorner", { CornerRadius = UDim.new(1, 0) }, minimizeBtn)
+
+local content = make("ScrollingFrame", {
+	Size = UDim2.new(1, -16, 1, -48),
+	Position = UDim2.fromOffset(8, 40),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, main)
+make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, content)
+
+do -- draggable window
+	local dragging, dragStart, startPos = false, nil, nil
+	titleBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = main.Position
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+local minimized = false
+minimizeBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	content.Visible = not minimized
+	main.Size = minimized and UDim2.fromOffset(400, 36) or UDim2.fromOffset(400, 420)
+	minimizeBtn.Text = minimized and "+" or "—"
+end)
+
+local function addSection(text)
+	make("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 22),
+		BackgroundTransparency = 1,
+		Text = string.upper(text),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextColor3 = CONFIG.Muted,
+		LayoutOrder = #content:GetChildren(),
+	}, content)
+end
+
+local function addToggle(text, key)
+	local row = make("TextButton", {
+		Size = UDim2.new(1, 0, 0, 28),
+		BackgroundTransparency = 1,
+		Text = "",
+		LayoutOrder = #content:GetChildren(),
+	}, content)
+	make("TextLabel", {
+		Size = UDim2.new(1, -60, 1, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextColor3 = CONFIG.Text,
+	}, row)
+	local pill = make("Frame", {
+		Size = UDim2.fromOffset(40, 18),
+		Position = UDim2.new(1, -46, 0.5, -9),
+		BackgroundColor3 = CONFIG.Panel,
+		BorderSizePixel = 0,
+	}, row)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, pill)
+	local knob = make("Frame", {
+		Size = UDim2.fromOffset(14, 14),
+		Position = UDim2.new(0, 2, 0.5, -7),
+		BackgroundColor3 = CONFIG.Muted,
+		BorderSizePixel = 0,
+	}, pill)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
+	local function refresh()
+		local on = State[key]
+		pill.BackgroundColor3 = on and CONFIG.Accent or CONFIG.Panel
+		knob.Position = on and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+		knob.BackgroundColor3 = on and CONFIG.Background or CONFIG.Muted
+	end
+	row.MouseButton1Click:Connect(function()
+		State[key] = not State[key]
+		refresh()
+	end)
+	refresh()
+end
+
+local function addSlider(text, key, min, max, default, suffix)
+	local row = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 36),
+		BackgroundTransparency = 1,
+		LayoutOrder = #content:GetChildren(),
+	}, content)
+	make("TextLabel", {
+		Size = UDim2.new(1, -70, 0, 16),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextColor3 = CONFIG.Text,
+	}, row)
+	local valueLabel = make("TextLabel", {
+		Size = UDim2.fromOffset(60, 16),
+		Position = UDim2.new(1, -60, 0, 0),
+		BackgroundTransparency = 1,
+		Text = tostring(default) .. suffix,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = CONFIG.Accent,
+	}, row)
+	local bar = make("TextButton", {
+		Size = UDim2.new(1, -8, 0, 6),
+		Position = UDim2.new(0, 0, 0, 24),
+		BackgroundColor3 = CONFIG.Panel,
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+	}, row)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+	local fillBar = make("Frame", {
+		Size = UDim2.new((default - min) / (max - min), 0, 1, 0),
+		BackgroundColor3 = CONFIG.Accent,
+		BorderSizePixel = 0,
+	}, bar)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, fillBar)
+	local dragging = false
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local rel = math.clamp((input.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+			local value = math.floor(min + (max - min) * rel + 0.5)
+			State[key] = value
+			fillBar.Size = UDim2.new(rel, 0, 1, 0)
+			valueLabel.Text = tostring(value) .. suffix
+		end
+	end)
+end
+
+addSection("ESP")
+addToggle("Scrap ESP", "ScrapESP")
+addToggle("Monster ESP", "MonsterESP")
+addToggle("Player ESP", "PlayerESP")
+addToggle("Location ESP", "LocationESP")
+addToggle("Location Full Model", "LocationFullModel")
+addToggle("Show Health", "ShowHealth")
+addToggle("Show Distance", "ShowDistance")
+addSection("Farming")
+addToggle("Scrap AutoFarm", "AutoFarm")
+addSlider("Farm Delay", "FarmDelaySec", 10, 20, State.FarmDelaySec, "s")
+addSection("Character")
+addToggle("Infinite Stamina", "InfiniteStamina")
+addSlider("Run Speed", "RunSpeed", 16, 40, State.RunSpeed, "")
+addSection("Settings")
+addSlider("Max Distance", "MaxDistance", 50, 2000, State.MaxDistance, "m")
+addSlider("Text Size", "TextSize", 10, 24, State.TextSize, "px")
+
+-- ============ ESP ENGINE ============
+local entries = {} -- [instance] = entry
+local connections = {}
+
+local function newTextDrawing(color)
+	local t = Drawing.new("Text")
+	t.Size = State.TextSize
+	t.Center = true
+	t.Outline = true
+	t.Color = color
+	t.Visible = false
+	return t
+end
+
+local function newEntry(kind, model, color, label)
+	local e = { kind = kind, label = label or model.Name }
+	pcall(function()
+		local h = Instance.new("Highlight")
+		h.FillColor = color
+		h.OutlineColor = color
+		h.FillTransparency = 0.75
+		h.OutlineTransparency = 0
+		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		h.Adornee = model
+		h.Parent = model
+		e.highlight = h
+	end)
+	e.name = newTextDrawing(color)
+	e.info = newTextDrawing(Color3.fromRGB(255, 255, 255))
+	entries[model] = e
+	return e
+end
+
+local function destroyEntry(obj)
+	local e = entries[obj]
+	if e then
+		if e.highlight then pcall(function() e.highlight:Destroy() end) end
+		if e.highlights then
+			for _, h in ipairs(e.highlightList) do pcall(function() h:Destroy() end) end
+		end
+		pcall(function() e.name:Remove() end)
+		pcall(function() e.info:Remove() end)
+		if e.box then pcall(function() e.box:Remove() end) end
+		entries[obj] = nil
+	end
+end
+
+-- scraps
+local scrapFolder = workspace:FindFirstChild("Filter") and workspace.Filter:FindFirstChild("ScrapSpawns")
+local function trackScrap(model)
+	if model:IsA("Model") and not entries[model] then
+		newEntry("scrap", model, CONFIG.ScrapColor, "Scrap")
+	end
+end
+if scrapFolder then
+	for _, spawn in ipairs(scrapFolder:GetChildren()) do
+		for _, m in ipairs(spawn:GetChildren()) do trackScrap(m) end
+	end
+	table.insert(connections, scrapFolder.DescendantAdded:Connect(function(o)
+		if o:IsA("Model") and o.Parent and o.Parent.Parent == scrapFolder then trackScrap(o) end
+	end))
+	table.insert(connections, scrapFolder.DescendantRemoving:Connect(function(o)
+		if entries[o] then destroyEntry(o) end
+	end))
+else
+	warn("[ScrapHub] ScrapSpawns folder not found")
+end
+
+-- monsters + players
+local function trackCharacter(model)
+	if not model:IsA("Model") or entries[model] then return end
+	if model == localPlayer.Character then return end
+	if model:FindFirstChildOfClass("Humanoid") == nil then return end
+	if model:FindFirstChild("HumanoidRootPart") == nil then return end
+	local player = Players:GetPlayerFromCharacter(model)
+	if player then
+		newEntry("player", model, CONFIG.PlayerColor, player.Name)
+	else
+		newEntry("monster", model, CONFIG.MonsterColor)
+	end
+end
+
+for _, m in ipairs(workspace:GetChildren()) do trackCharacter(m) end
+table.insert(connections, workspace.ChildAdded:Connect(trackCharacter))
+table.insert(connections, workspace.ChildRemoved:Connect(function(m)
+	if entries[m] then destroyEntry(m) end
+end))
+
+local function hookPlayer(player)
+	if player == localPlayer then return end
+	table.insert(connections, player.CharacterAdded:Connect(function(char)
+		task.wait(0.1)
+		trackCharacter(char)
+	end))
+	if player.Character then trackCharacter(player.Character) end
+end
+for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+table.insert(connections, Players.PlayerAdded:Connect(hookPlayer))
+
+-- ============ LOCATION ESP ============
+-- anchors are the game's own marker parts; full-model mode glows the map model
+local locationDefs = {
+	{ point = "BaseCampMSG",          model = "BaseCamp",          label = "Base Camp" },
+	{ point = "SafehouseMSG",         model = "SafeHouse",         label = "Safehouse" },
+	{ point = "ShopMSG",              model = "Shack",             label = "Shop" },
+	{ point = "ObservationTowerMSG",  model = "ObservationTower",  label = "Watch Tower" },
+}
+
+local locationFolder = workspace:FindFirstChild("Filter") and workspace.Filter:FindFirstChild("LocationPoints")
+local mapFolder = workspace:FindFirstChild("Map")
+
+local function collectTargets(container)
+	local out = {}
+	local function walk(c, depth)
+		if depth > 4 or #out >= 40 then return end
+		for _, obj in ipairs(c:GetChildren()) do
+			if obj:IsA("Model") then
+				table.insert(out, obj)
+			elseif obj:IsA("Folder") then
+				walk(obj, depth + 1)
+			elseif obj:IsA("BasePart") then
+				-- skip parts already covered by a collected model
+				local covered = false
+				local p = obj.Parent
+				while p and p ~= container do
+					if p:IsA("Model") then covered = true break end
+					p = p.Parent
+				end
+				if not covered then table.insert(out, obj) end
+			end
+		end
+	end
+	walk(container, 0)
+	return out
+end
+
+local function trackLocation(def)
+	if not locationFolder or entries[def] then return end
+	local anchorPart = locationFolder:FindFirstChild(def.point)
+	if not anchorPart or not anchorPart:IsA("BasePart") then return end
+	local e = { kind = "location", label = def.label, anchorPart = anchorPart }
+	e.name = newTextDrawing(CONFIG.LocationColor)
+	e.info = newTextDrawing(Color3.fromRGB(255, 255, 255))
+	local box = Drawing.new("Square")
+	box.Thickness = 1
+	box.Filled = false
+	box.Color = CONFIG.LocationColor
+	box.Visible = false
+	e.box = box
+	-- highlights for full-model mode
+	if mapFolder then
+		local mapModel = mapFolder:FindFirstChild(def.model)
+		if mapModel then
+			e.highlights = {}
+			for _, target in ipairs(collectTargets(mapModel)) do
+				pcall(function()
+					local h = Instance.new("Highlight")
+					h.FillColor = CONFIG.LocationColor
+					h.OutlineColor = CONFIG.LocationColor
+					h.FillTransparency = 0.8
+					h.OutlineTransparency = 0
+					h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					h.Adornee = target
+					h.Enabled = false
+					h.Parent = target
+					table.insert(e.highlights, h)
+				end)
+				if #e.highlights >= 40 then break end
+			end
+		end
+	end
+	entries[def] = e
+end
+
+if locationFolder then
+	for _, def in ipairs(locationDefs) do trackLocation(def) end
+else
+	warn("[ScrapHub] LocationPoints folder not found")
+end
+
+-- ============ INPUT ============
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == CONFIG.ToggleKey then
+		gui.Enabled = not gui.Enabled
+	end
+end))
+
+local sprintHeld = false
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
+	if input.KeyCode == CONFIG.SprintKey then sprintHeld = true end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input.KeyCode == CONFIG.SprintKey then sprintHeld = false end
+end))
+
+-- rescan loop: re-applies ESP after deaths/respawns
+task.spawn(function()
+	while running do
+		for _, m in ipairs(workspace:GetChildren()) do trackCharacter(m) end
+		for _, player in ipairs(Players:GetPlayers()) do
+			if player ~= localPlayer and player.Character then trackCharacter(player.Character) end
+		end
+		if scrapFolder then
+			for _, spawn in ipairs(scrapFolder:GetChildren()) do
+				for _, m in ipairs(spawn:GetChildren()) do trackScrap(m) end
+			end
+		end
+		task.wait(2)
+	end
+end)
+
+-- render loop
+local renderConn = RunService.RenderStepped:Connect(function()
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+
+	-- infinite stamina: hold SprintKey -> pin WalkSpeed at run speed (bypasses stamina)
+	if State.InfiniteStamina and sprintHeld then
+		pcall(function()
+			local char = localPlayer.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local downed = char and char:FindFirstChild("Downed")
+			if hum and hum.Health > 0 and (not downed or not downed.Value) then
+				-- auto-detect: if the game itself set a higher speed, adopt it
+				if hum.WalkSpeed > State.RunSpeed then State.RunSpeed = hum.WalkSpeed end
+				hum.WalkSpeed = State.RunSpeed
+			end
+		end)
+	end
+
+	for obj, e in pairs(entries) do
+		local isDef = (e.kind == "location")
+		if e.kind ~= "location" and not obj.Parent then
+			-- dead model: clean up
+			if e.highlight then pcall(function() e.highlight:Destroy() end) end
+			pcall(function() e.name:Remove() end)
+			pcall(function() e.info:Remove() end)
+			entries[obj] = nil
+			continue
+		end
+		local enabled = (e.kind == "scrap" and State.ScrapESP)
+			or (e.kind == "monster" and State.MonsterESP)
+			or (e.kind == "player" and State.PlayerESP)
+			or (e.kind == "location" and State.LocationESP)
+		local anchor, hum
+		if e.kind == "scrap" then
+			local u = obj:FindFirstChild("Scrap")
+			if u and u:IsA("BasePart") then
+				anchor = u.Position
+			else
+				local ok, cf = pcall(obj.GetBoundingBox, obj)
+				anchor = ok and cf.Position or nil
+			end
+		elseif e.kind == "location" then
+			anchor = e.anchorPart and e.anchorPart.Parent and e.anchorPart.Position or nil
+		else
+			local hrp = obj:FindFirstChild("HumanoidRootPart")
+			anchor = hrp and hrp.Position or nil
+			hum = obj:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health <= 0 then anchor = nil end
+		end
+		if not anchor or not enabled then
+			if e.highlight then e.highlight.Enabled = false end
+			if e.highlights then for _, h in ipairs(e.highlights) do h.Enabled = false end end
+			e.name.Visible = false
+			e.info.Visible = false
+			if e.box then e.box.Visible = false end
+			continue
+		end
+		local point, onScreen = camera:WorldToViewportPoint(anchor)
+		local dist = (camera.CFrame.Position - anchor).Magnitude
+		if not onScreen or dist > State.MaxDistance then
+			if e.highlight then e.highlight.Enabled = false end
+			if e.highlights then for _, h in ipairs(e.highlights) do h.Enabled = false end end
+			e.name.Visible = false
+			e.info.Visible = false
+			if e.box then e.box.Visible = false end
+			continue
+		end
+		if e.highlight then e.highlight.Enabled = true end
+		e.name.Size = State.TextSize
+		e.info.Size = State.TextSize
+		e.name.Text = e.label
+		e.name.Position = Vector2.new(point.X, point.Y - 18)
+		e.name.Visible = true
+		local extra = {}
+		if e.kind ~= "scrap" and e.kind ~= "location" and State.ShowHealth and hum then
+			table.insert(extra, "HP: " .. math.floor(hum.Health))
+		end
+		if State.ShowDistance then table.insert(extra, math.floor(dist) .. "m") end
+		e.info.Text = table.concat(extra, " | ")
+		e.info.Position = Vector2.new(point.X, point.Y + 4)
+		e.info.Visible = #extra > 0
+		-- location extras: box vs full model glow
+		if e.kind == "location" then
+			if e.highlights then
+				local full = State.LocationFullModel
+				for _, h in ipairs(e.highlights) do h.Enabled = full end
+			end
+			if e.box then
+				local top = camera:WorldToViewportPoint(anchor + Vector3.new(0, 25, 0))
+				local h = math.abs(top.Y - point.Y)
+				local w = h * 1.5
+				e.box.Size = Vector2.new(w, h)
+				e.box.Position = Vector2.new(point.X - w / 2, point.Y - h / 2)
+				e.box.Visible = not State.LocationFullModel
+			end
+		end
+	end
+end)
+
+-- ============ SCRAP AUTOFARM ============
+-- ⚠ BAN RISK: teleports your character to every scrap. The anticheat warns
+-- on fast teleports (3 warnings = character reset). Farm Delay is clamped
+-- to 10-20s for that reason. Use an alt account.
+task.spawn(function()
+	while running do
+		if State.AutoFarm and scrapFolder then
+			local char = localPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local downed = char and char:FindFirstChild("Downed")
+			if hrp and hum and hum.Health > 0 and (not downed or not downed.Value) then
+				for _, spawn in ipairs(scrapFolder:GetChildren()) do
+					if not (State.AutoFarm and running) then break end
+					for _, m in ipairs(spawn:GetChildren()) do
+						if not (State.AutoFarm and running) then break end
+						if m:IsA("Model") and m.Parent then
+							local part = m:FindFirstChild("Scrap")
+							if part and part:IsA("BasePart") then
+								hrp.CFrame = CFrame.new(part.Position)
+								hrp.AssemblyLinearVelocity = Vector3.zero
+								if firetouchinterest then
+									pcall(firetouchinterest, part, hrp, 0)
+									pcall(firetouchinterest, part, hrp, 1)
+								end
+								print("[AutoFarm] -> " .. m:GetFullName())
+								-- always wait the full delay; the anticheat needs
+								-- time between teleports or it warns you
+								local t0 = os.clock()
+								while running and State.AutoFarm and os.clock() - t0 < State.FarmDelaySec do
+									task.wait(0.1)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		task.wait(0.5)
+	end
+end)
+
+-- ============ CLEANUP ============
+local function cleanup()
+	running = false
+	for _, c in ipairs(connections) do c:Disconnect() end
+	renderConn:Disconnect()
+	for obj, e in pairs(entries) do
+		if e.highlight then pcall(function() e.highlight:Destroy() end) end
+		if e.highlights then for _, h in ipairs(e.highlights) do pcall(function() h:Destroy() end) end end
+		pcall(function() e.name:Remove() end)
+		pcall(function() e.info:Remove() end)
+		if e.box then pcall(function() e.box:Remove() end) end
+	end
+	entries = {}
+	gui:Destroy()
+	genv.__ScrapHub = nil
+end
+genv.__ScrapHub = { Cleanup = cleanup }
+
+print("[ScrapHub v4] loaded - LeftCtrl toggles UI")
